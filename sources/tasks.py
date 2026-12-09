@@ -1,6 +1,7 @@
+from datetime import datetime, timezone as dt_timezone
+
 import feedparser
 from celery import shared_task
-from django.utils.dateparse import parse_datetime
 
 from articles.models import Article
 from .models import Source
@@ -30,19 +31,22 @@ def extract_published_at(entry):
     """
     Odczytuje datę publikacji z wpisu RSS.
 
-    Najpierw próbuje pola published, a jeśli go nie ma,
-    korzysta z pola updated.
-    """
-    for field_name in ("published", "updated"):
-        value = getattr(entry, field_name, None)
+    Używa pól published_parsed i updated_parsed, które feedparser sam
+    zamienia na gotową datę (UTC) niezależnie od formatu w kanale.
+    Kanały RSS zwykle podają daty w formacie RFC 822
+    ("Fri, 05 Sep 2026 10:00:00 GMT"), którego parse_datetime
+    z Django nie rozumie (zwraca None).
 
-        if not value:
+    Najpierw próbuje published_parsed, a jeśli go nie ma,
+    korzysta z updated_parsed.
+    """
+    for field_name in ("published_parsed", "updated_parsed"):
+        parsed = getattr(entry, field_name, None)
+
+        if not parsed:
             continue
 
-        published_at = parse_datetime(value)
-
-        if published_at:
-            return published_at
+        return datetime(*parsed[:6], tzinfo=dt_timezone.utc)
 
     return None
 
