@@ -1,3 +1,6 @@
+import time
+
+import feedparser
 from django.db import IntegrityError
 from django.test import TestCase
 from unittest.mock import patch
@@ -262,7 +265,7 @@ class SourceBusinessLogicTests(TestCase):
 
     def test_extract_published_at_uses_published_field(self):
         entry = SimpleNamespace(
-            published="2026-09-05T12:00:00Z"
+            published_parsed=time.struct_time((2026, 9, 5, 12, 0, 0, 5, 248, 0))
         )
 
         result = extract_published_at(entry)
@@ -274,7 +277,7 @@ class SourceBusinessLogicTests(TestCase):
 
     def test_extract_published_at_uses_updated_as_fallback(self):
         entry = SimpleNamespace(
-            updated="2026-09-05T14:30:00Z"
+            updated_parsed=time.struct_time((2026, 9, 5, 14, 30, 0, 5, 248, 0))
         )
 
         result = extract_published_at(entry)
@@ -284,6 +287,44 @@ class SourceBusinessLogicTests(TestCase):
             "2026-09-05T14:30:00+00:00",
         )
 
+    def test_extract_published_at_returns_none_without_dates(self):
+        entry = SimpleNamespace(title="Bez daty")
+
+        self.assertIsNone(extract_published_at(entry))
+
+    def test_extract_published_at_reads_rfc822_date_from_real_rss(self):
+        # Typowy kanał RSS 2.0 podaje datę w formacie RFC 822.
+        # Wcześniejsza wersja (parse_datetime) zwracała dla niej None.
+        rss = """<?xml version="1.0"?>
+        <rss version="2.0"><channel><title>Test</title>
+        <item>
+            <title>Artykuł</title>
+            <link>https://example.com/rfc822</link>
+            <pubDate>Fri, 05 Sep 2026 10:00:00 GMT</pubDate>
+        </item></channel></rss>"""
+
+        entry = feedparser.parse(rss).entries[0]
+
+        self.assertEqual(
+            extract_published_at(entry).isoformat(),
+            "2026-09-05T10:00:00+00:00",
+        )
+
+    def test_extract_published_at_reads_iso_date_from_real_atom(self):
+        atom = """<?xml version="1.0"?>
+        <feed xmlns="http://www.w3.org/2005/Atom"><title>Test</title>
+        <entry>
+            <title>Artykuł</title>
+            <link href="https://example.com/iso"/>
+            <published>2026-09-05T10:00:00Z</published>
+        </entry></feed>"""
+
+        entry = feedparser.parse(atom).entries[0]
+
+        self.assertEqual(
+            extract_published_at(entry).isoformat(),
+            "2026-09-05T10:00:00+00:00",
+        )
 
     @patch("sources.tasks.feedparser.parse")
     def test_fetch_feed_saves_published_date_from_rss(self, mock_parse):
@@ -299,7 +340,9 @@ class SourceBusinessLogicTests(TestCase):
                 title="Artykuł z datą",
                 summary="Treść artykułu",
                 link="https://example.com/article-with-date",
-                published="2026-09-05T10:00:00Z",
+                published_parsed=time.struct_time(
+                    (2026, 9, 5, 10, 0, 0, 5, 248, 0)
+                ),
             )
         ]
 
