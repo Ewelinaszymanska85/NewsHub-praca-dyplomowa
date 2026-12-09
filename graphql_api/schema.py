@@ -39,6 +39,11 @@ class ArticleType:
     tags: list[TagType]
     source: SourceType | None
 
+    @classmethod
+    def get_queryset(cls, queryset, info, **kwargs):
+        # GraphQL pokazuje tylko zatwierdzone artykuły (tak jak REST API)
+        return queryset.filter(status="APPROVED")
+
 
 @strawberry.type
 class Query:
