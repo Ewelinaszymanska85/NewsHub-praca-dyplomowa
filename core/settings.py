@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from datetime import timedelta
 from celery.schedules import crontab
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 # Ścieżki wewnątrz projektu buduje się tak: BASE_DIR / 'podkatalog'.
@@ -14,14 +15,23 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
 
 
-# UWAGA BEZPIECZEŃSTWA: klucz sekretny używany na produkcji musi pozostać tajny!
-SECRET_KEY = os.environ.get(
-    'SECRET_KEY',
-    'django-insecure-cf3g-7io8^q%tlbe31@oy(w-i5epudr9713$*8isr@l8nchxhc'
-)
-
 # UWAGA BEZPIECZEŃSTWA: nie uruchamiaj z debug włączonym na produkcji!
-DEBUG = os.environ.get('DEBUG', 'True') == 'True'
+# Domyślnie DEBUG jest wyłączony - włączamy go jawnie (DEBUG=True w .env).
+DEBUG = os.environ.get('DEBUG', 'False') == 'True'
+
+# UWAGA BEZPIECZEŃSTWA: klucz sekretny używany na produkcji musi pozostać tajny!
+# Bez SECRET_KEY aplikacja nie wystartuje, chyba że działa w trybie DEBUG
+# (wtedy używamy klucza deweloperskiego, który nigdy nie nadaje się na produkcję).
+SECRET_KEY = os.environ.get('SECRET_KEY')
+
+if not SECRET_KEY:
+    if DEBUG:
+        SECRET_KEY = 'django-insecure-tylko-do-lokalnego-developmentu'
+    else:
+        raise ImproperlyConfigured(
+            "Brak zmiennej środowiskowej SECRET_KEY. "
+            "Ustaw ją w pliku .env albo włącz DEBUG=True na maszynie deweloperskiej."
+        )
 
 ALLOWED_HOSTS = os.environ.get(
     'ALLOWED_HOSTS', 
@@ -92,7 +102,9 @@ DATABASES = {
         'NAME': os.environ.get('DB_NAME', 'newshub'),
         'USER': os.environ.get('DB_USER', 'newshub_user'),
         'PASSWORD': os.environ.get('DB_PASSWORD', 'newshub_pass'),
-        'HOST': os.environ.get('DATABASE_HOST', 'localhost'),
+        # DB_HOST jak pozostałe zmienne bazy; DATABASE_HOST to stara nazwa,
+        # którą nadal obsługujemy, żeby nie psuć istniejących plików .env
+        'HOST': os.environ.get('DB_HOST') or os.environ.get('DATABASE_HOST', 'localhost'),
         'PORT': os.environ.get('DB_PORT', '5432'),  
     } 
 }
