@@ -1,7 +1,9 @@
 from datetime import datetime, timezone as dt_timezone
 
 import feedparser
+import requests
 from celery import shared_task
+from django.db import IntegrityError, transaction
 
 from articles.models import Article
 from .models import Source
@@ -51,14 +53,28 @@ def extract_published_at(entry):
     return None
 
 
-@shared_task
-def fetch_feed(source_id):
+FEED_TIMEOUT_SECONDS = 10
+
+
+@shared_task(
+    bind=True,
+    autoretry_for=(requests.RequestException,),
+    retry_backoff=True,
+    max_retries=3,
+)
+def fetch_feed(self, source_id):
     """
     Pobiera i parsuje pojedyncze źródło RSS, tworząc nowe artykuły
     dla wpisów, których jeszcze nie ma w bazie.
 
+    Pobieranie ma limit czasu (timeout), żeby wolny serwer nie blokował
+    workera w nieskończoność. Przy błędzie sieci zadanie ponawia się
+    samo (do 3 razy, z rosnącą przerwą).
+
     Sprawdzenie unikalności po source_url zapobiega duplikatom przy
-    wielokrotnym uruchomieniu tego samego zadania.
+    wielokrotnym uruchomieniu tego samego zadania. Jeśli dwa zadania
+    zapiszą ten sam artykuł jednocześnie, baza (unique) odrzuci drugi
+    zapis, a my go po prostu pomijamy.
     """
     try:
         source = Source.objects.get(id=source_id)
@@ -68,7 +84,10 @@ def fetch_feed(source_id):
     if not can_fetch_source(source):
         return f"Source '{source.name}' is inactive or blocked"
 
-    feed = feedparser.parse(source.rss_url)
+    response = requests.get(source.rss_url, timeout=FEED_TIMEOUT_SECONDS)
+    response.raise_for_status()
+
+    feed = feedparser.parse(response.content)
     created_count = 0
 
     for entry in feed.entries:
@@ -84,14 +103,20 @@ def fetch_feed(source_id):
 
         published_at = extract_published_at(entry)
 
-        Article.objects.create(
-            title=getattr(entry, "title", "Bez tytułu"),
-            content=getattr(entry, "summary", ""),
-            source_url=link,
-            source=source,
-            status=determine_article_status(source),
-            published_at=published_at,
-        )
+        try:
+            # atomic: nieudany zapis nie psuje reszty transakcji
+            with transaction.atomic():
+                Article.objects.create(
+                    title=getattr(entry, "title", "Bez tytułu"),
+                    content=getattr(entry, "summary", ""),
+                    source_url=link,
+                    source=source,
+                    status=determine_article_status(source),
+                    published_at=published_at,
+                )
+        except IntegrityError:
+            # inne zadanie zdążyło zapisać ten sam artykuł
+            continue
 
         created_count += 1
 
