@@ -10,6 +10,7 @@ from .models import Article, Category, Tag, Like
 from .serializers import ArticleSerializer, CategorySerializer, TagSerializer, ArticleUrlImportSerializer
 from .scrapers import fetch_article_data, NoScraperMatched, ScrapingError
 from .categorization import categorize_article
+from .permissions import IsAdminOrReadOnly, IsOwnerOrAdminOrReadOnly
 
 @extend_schema(tags=["Artykuły"])
 class ArticleViewSet(viewsets.ModelViewSet):
@@ -20,17 +21,21 @@ class ArticleViewSet(viewsets.ModelViewSet):
     - Tworzenie (POST) wymaga zalogowania - artykuł automatycznie
       otrzymuje status PENDING i jest przypisywany do zalogowanego
       użytkownika jako submitted_by.
+    - Zmiana i usuwanie: tylko autor artykułu albo personel (is_staff).
     """
     serializer_class = ArticleSerializer
 
     def get_permissions(self):
         """
         GET (list/retrieve) - dostępne dla wszystkich (gości).
-        POST/PUT/PATCH/DELETE - wymaga zalogowania.
+        POST - wymaga zalogowania.
+        PUT/PATCH/DELETE - zalogowany autor artykułu albo personel.
         """
         if self.action in ["list", "retrieve"]:
             return [permissions.AllowAny()]
-        return [permissions.IsAuthenticated()]
+        if self.action == "create":
+            return [permissions.IsAuthenticated()]
+        return [permissions.IsAuthenticated(), IsOwnerOrAdminOrReadOnly()]
 
     def get_queryset(self):
         return Article.objects.filter(status="APPROVED")
@@ -136,18 +141,22 @@ def fetch_article_from_url(request):
 class CategoryViewSet(viewsets.ModelViewSet):
     """
     API endpoint do przeglądania i zarządzania kategoriami artykułów.
+    Odczyt dla wszystkich, zapis tylko dla personelu.
     """
     queryset = Category.objects.all()
     serializer_class = CategorySerializer
+    permission_classes = [IsAdminOrReadOnly]
 
 
 @extend_schema(tags=["Tagi"])
 class TagViewSet(viewsets.ModelViewSet):
     """
     API endpoint do przeglądania i zarządzania tagami artykułów.
+    Odczyt dla wszystkich, zapis tylko dla personelu.
     """
     queryset = Tag.objects.all()
     serializer_class = TagSerializer
+    permission_classes = [IsAdminOrReadOnly]
 
 
 @extend_schema(
