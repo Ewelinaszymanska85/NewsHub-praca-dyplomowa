@@ -38,7 +38,13 @@ class ArticleViewSet(viewsets.ModelViewSet):
         return [permissions.IsAuthenticated(), IsOwnerOrAdminOrReadOnly()]
 
     def get_queryset(self):
-        return Article.objects.filter(status="APPROVED")
+        # select_related i prefetch_related pobierają kategorie i tagi
+        # razem z artykułami, zamiast osobnego zapytania dla każdego (N+1).
+        return (
+            Article.objects.filter(status="APPROVED")
+            .select_related("category")
+            .prefetch_related("tags")
+        )
 
     @extend_schema(
         summary="Lista zatwierdzonych artykułów",
