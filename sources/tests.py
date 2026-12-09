@@ -1,9 +1,10 @@
 import time
 
 import feedparser
+import requests
 from django.db import IntegrityError
 from django.test import TestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
 
 from articles.models import Article
@@ -86,6 +87,14 @@ class SourceBusinessLogicTests(TestCase):
     """
     Testy własnej logiki biznesowej źródeł RSS.
     """
+
+    def setUp(self):
+        # Żaden test nie łączy się z prawdziwym internetem:
+        # requests.get zwraca sztuczną, pustą odpowiedź.
+        patcher = patch("sources.tasks.requests.get")
+        self.mock_get = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.mock_get.return_value = MagicMock(content=b"")
 
     def test_trusted_source_returns_approved(self):
         source = Source(
@@ -356,3 +365,76 @@ class SourceBusinessLogicTests(TestCase):
             article.published_at.isoformat(),
             "2026-09-05T10:00:00+00:00",
         )
+
+
+class FetchFeedReliabilityTests(TestCase):
+    """
+    Testy odporności pobierania RSS: timeout, ponawianie i duplikaty.
+    """
+
+    def setUp(self):
+        self.source = Source.objects.create(
+            name="Niezawodny RSS",
+            rss_url="https://example.com/reliable-feed",
+            is_active=True,
+            trust_level="TRUSTED",
+        )
+
+    @patch("sources.tasks.feedparser.parse")
+    @patch("sources.tasks.requests.get")
+    def test_fetch_feed_uses_timeout(self, mock_get, mock_parse):
+        mock_get.return_value = MagicMock(content=b"")
+        mock_parse.return_value.entries = []
+
+        fetch_feed(self.source.id)
+
+        mock_get.assert_called_once_with(
+            "https://example.com/reliable-feed",
+            timeout=10,
+        )
+
+    @patch("sources.tasks.requests.get")
+    def test_fetch_feed_does_not_swallow_network_errors(self, mock_get):
+        mock_get.side_effect = requests.ConnectionError("brak sieci")
+
+        with self.assertRaises(requests.ConnectionError):
+            fetch_feed(self.source.id)
+
+        self.assertEqual(Article.objects.count(), 0)
+
+    def test_fetch_feed_is_configured_to_retry_network_errors(self):
+        self.assertIn(requests.RequestException, fetch_feed.autoretry_for)
+        self.assertEqual(fetch_feed.max_retries, 3)
+        self.assertTrue(fetch_feed.retry_backoff)
+
+    @patch("sources.tasks.feedparser.parse")
+    @patch("sources.tasks.requests.get")
+    def test_fetch_feed_skips_article_saved_by_another_task(
+        self, mock_get, mock_parse
+    ):
+        # Symulacja wyścigu: artykuł już jest w bazie, ale sprawdzenie
+        # exists() "nie zdążyło" go zobaczyć, więc zapis trafia na unique.
+        mock_get.return_value = MagicMock(content=b"")
+        Article.objects.create(
+            title="Już jest",
+            content="Treść",
+            source_url="https://example.com/race",
+            status="APPROVED",
+        )
+        mock_parse.return_value.entries = [
+            SimpleNamespace(
+                title="Już jest",
+                summary="Treść",
+                link="https://example.com/race",
+            )
+        ]
+
+        with patch("sources.tasks.Article.objects.filter") as mock_filter:
+            mock_filter.return_value.exists.return_value = False
+            result = fetch_feed(self.source.id)
+
+        self.assertEqual(
+            Article.objects.filter(source_url="https://example.com/race").count(),
+            1,
+        )
+        self.assertIn("created 0 new articles", result)
