@@ -1,5 +1,6 @@
 from rest_framework import viewsets, permissions
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
+from rest_framework.throttling import UserRateThrottle
 from rest_framework.response import Response
 from rest_framework import status as http_status
 from django.utils.decorators import method_decorator
@@ -11,6 +12,7 @@ from .serializers import ArticleSerializer, CategorySerializer, TagSerializer, A
 from .scrapers import fetch_article_data, NoScraperMatched, ScrapingError
 from .categorization import categorize_article
 from .permissions import IsAdminOrReadOnly, IsOwnerOrAdminOrReadOnly
+from .throttles import UrlImportThrottle
 
 @extend_schema(tags=["Artykuły"])
 class ArticleViewSet(viewsets.ModelViewSet):
@@ -92,13 +94,15 @@ class ArticleViewSet(viewsets.ModelViewSet):
     description=(
         "Użytkownik podaje adres URL artykułu. "
         "Aplikacja rozpoznaje domenę, wybiera odpowiedni scraper "
-        "i próbuje pobrać tytuł, datę publikacji oraz opis."
+        "i próbuje pobrać tytuł, datę publikacji oraz opis. "
+        "Endpoint ma ostrzejszy limit zapytań (domyślnie 10 na godzinę)."
     ),
     request=ArticleUrlImportSerializer,
     tags=["Artykuły"],
 )
 @api_view(["POST"])
 @permission_classes([permissions.IsAuthenticated])
+@throttle_classes([UserRateThrottle, UrlImportThrottle])
 def fetch_article_from_url(request):
     serializer = ArticleUrlImportSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
